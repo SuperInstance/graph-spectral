@@ -8,4 +8,7 @@ repository = "https://github.com/SuperInstance/graph-spectral"
 keywords = ["graph", "spectral", "laplacian", "clustering", "algorithms"]
 categories = ["algorithms", "mathematics", "science"]
 
+homepage = "https://github.com/SuperInstance/graph-spectral"
+documentation = "https://docs.rs/graph-spectral"
+readme = "README.md"
 [dependencies]
