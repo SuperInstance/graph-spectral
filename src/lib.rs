@@ -12,11 +12,13 @@
 //! - [`cheeger`] — Cheeger constant approximation and edge expansion
 //! - [`fiedler`] — Fiedler vector and algebraic connectivity
 
-pub mod spectrum;
-pub mod laplacian;
-pub mod clustering;
+mod jacobi;
+
 pub mod cheeger;
+pub mod clustering;
 pub mod fiedler;
+pub mod laplacian;
+pub mod spectrum;
 
 /// A simple graph represented as an adjacency list.
 #[derive(Clone, Debug)]
@@ -56,7 +58,11 @@ impl Graph {
     /// Number of edges.
     pub fn edge_count(&self) -> usize {
         let count: usize = self.adj.iter().map(|v| v.len()).sum();
-        if self.directed { count } else { count / 2 }
+        if self.directed {
+            count
+        } else {
+            count / 2
+        }
     }
 
     /// Add an undirected edge `(u, v)` with optional weight.

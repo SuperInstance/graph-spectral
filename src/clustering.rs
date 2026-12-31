@@ -3,7 +3,7 @@
 //! Partitions a graph into clusters based on spectral properties
 //! of the Laplacian matrix.
 
-use crate::{Graph, laplacian, mat_vec, dot, normalize};
+use crate::Graph;
 
 /// Result of spectral clustering.
 #[derive(Debug, Clone)]
@@ -48,7 +48,12 @@ pub fn spectral_bisection(graph: &Graph, max_iter: usize, tol: f64) -> Clusterin
 }
 
 /// Perform spectral clustering into `k` clusters using recursive bisection.
-pub fn spectral_k_clustering(graph: &Graph, k: usize, max_iter: usize, tol: f64) -> ClusteringResult {
+pub fn spectral_k_clustering(
+    graph: &Graph,
+    k: usize,
+    max_iter: usize,
+    tol: f64,
+) -> ClusteringResult {
     let n = graph.vertex_count();
     if n == 0 || k == 0 {
         return ClusteringResult {
@@ -90,7 +95,9 @@ pub fn spectral_k_clustering(graph: &Graph, k: usize, max_iter: usize, tol: f64)
         }
 
         // Build subgraph of the cluster to split
-        let vertices: Vec<usize> = (0..n).filter(|&i| assignments[i] == split_cluster).collect();
+        let vertices: Vec<usize> = (0..n)
+            .filter(|&i| assignments[i] == split_cluster)
+            .collect();
         let _idx_map = vertices.to_vec();
         let sub_n = vertices.len();
 
@@ -210,48 +217,9 @@ pub fn modularity(graph: &Graph, assignments: &[usize]) -> f64 {
 // --- Internal helpers ---
 
 fn compute_fiedler_vector(graph: &Graph, max_iter: usize, tol: f64) -> Vec<f64> {
-    let lap = laplacian::combinatorial_laplacian(graph);
-    let n = graph.vertex_count();
-    if n <= 1 {
-        return vec![0.0; n];
-    }
-
-    // Find eigenvector for second-smallest eigenvalue via inverse iteration with deflation
-    let ones = vec![1.0 / (n as f64).sqrt(); n];
-    let mut v: Vec<f64> = (0..n).map(|i| (i as f64) - (n as f64 - 1.0) / 2.0).collect();
-    normalize(&mut v);
-
-    // Remove component along ones vector
-    let dot_ones = dot(&v, &ones);
-    for (i, vi) in v.iter_mut().enumerate() {
-        *vi -= dot_ones * ones[i];
-    }
-    normalize(&mut v);
-
-    // Iterate: apply Laplacian, keep orthogonal to ones
-    for _ in 0..max_iter {
-        let mut w = mat_vec(&lap, &v);
-
-        // Re-orthogonalize against ones
-        let dot_ones = dot(&w, &ones);
-        for i in 0..n {
-            w[i] -= dot_ones * ones[i];
-        }
-
-        let wn = normalize(&mut w);
-        if wn < 1e-15 {
-            break;
-        }
-
-        // Check convergence
-        let diff: f64 = v.iter().zip(w.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
-        v = w;
-        if diff < tol {
-            break;
-        }
-    }
-
-    v
+    // The same eigenvector the `fiedler` helper returns: the unit vector
+    // belonging to `λ₂`, the second-smallest Laplacian eigenvalue.
+    crate::fiedler::fiedler_vector_for(graph, max_iter, tol)
 }
 
 fn median_value(v: &[f64]) -> f64 {
@@ -272,4 +240,76 @@ fn count_cut_edges(graph: &Graph, assignments: &[usize]) -> usize {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Graph;
+
+    fn path4() -> Graph {
+        let mut g = Graph::new(4);
+        for i in 0..3 {
+            g.add_edge(i, i + 1, 1.0);
+        }
+        g
+    }
+
+    #[test]
+    fn test_spectral_bisection_path4_cuts_one_edge() {
+        let result = spectral_bisection(&path4(), 500, 1e-12);
+        assert_eq!(result.num_clusters, 2);
+        assert_eq!(result.cut_size, 1);
+        assert_eq!(result.assignments.len(), 4);
+    }
+
+    #[test]
+    fn test_spectral_bisection_separates_two_cliques() {
+        // Two triangles joined by a single edge.
+        let mut g = Graph::new(6);
+        for (a, b) in [
+            (0usize, 1usize),
+            (1, 2),
+            (0, 2),
+            (3, 4),
+            (4, 5),
+            (3, 5),
+            (2, 3),
+        ] {
+            g.add_edge(a, b, 1.0);
+        }
+        let result = spectral_bisection(&g, 500, 1e-12);
+        let cluster0: Vec<usize> = (0..6).filter(|&i| result.assignments[i] == 0).collect();
+        let cluster1: Vec<usize> = (0..6).filter(|&i| result.assignments[i] == 1).collect();
+        assert_eq!(cluster0.len() + cluster1.len(), 6);
+        let split = (cluster0 == vec![0, 1, 2] && cluster1 == vec![3, 4, 5])
+            || (cluster0 == vec![3, 4, 5] && cluster1 == vec![0, 1, 2]);
+        assert!(split, "clusters: {:?} and {:?}", cluster0, cluster1);
+        assert_eq!(result.cut_size, 1);
+    }
+
+    #[test]
+    fn test_spectral_k_clustering_path4() {
+        let result = spectral_k_clustering(&path4(), 2, 500, 1e-12);
+        assert_eq!(result.num_clusters, 2);
+        assert_eq!(result.assignments.len(), 4);
+    }
+
+    #[test]
+    fn test_normalized_cut_and_ratio_cut_path4() {
+        let g = path4();
+        let assignments = vec![0, 0, 1, 1];
+        assert!(normalized_cut(&g, &assignments) > 0.0);
+        assert!(ratio_cut(&g, &assignments) > 0.0);
+    }
+
+    #[test]
+    fn test_modularity_path4() {
+        // The crate sums over the directed occurrences of each edge and omits
+        // the self-pair terms, which for this partition gives 4/9.
+        let g = path4();
+        let assignments = vec![0, 0, 1, 1];
+        let q = modularity(&g, &assignments);
+        assert!((q - 4.0 / 9.0).abs() < 1e-9, "{}", q);
+    }
 }

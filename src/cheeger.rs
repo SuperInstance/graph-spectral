@@ -3,7 +3,7 @@
 //! Provides tools for estimating the Cheeger constant (isoperimetric number)
 //! and edge expansion of a graph.
 
-use crate::{Graph, laplacian};
+use crate::{laplacian, Graph};
 
 /// Result of Cheeger constant computation.
 #[derive(Debug, Clone)]
@@ -119,7 +119,11 @@ pub fn exact_cheeger(graph: &Graph) -> f64 {
         best_h = best_h.min(h);
     }
 
-    if best_h.is_infinite() { 0.0 } else { best_h }
+    if best_h.is_infinite() {
+        0.0
+    } else {
+        best_h
+    }
 }
 
 /// Compute the conductance of a subset S.
@@ -165,34 +169,9 @@ pub fn conductance(graph: &Graph, subset: &[usize]) -> f64 {
 }
 
 fn compute_fiedler_for_cheeger(graph: &Graph, max_iter: usize, tol: f64) -> Vec<f64> {
-    let n = graph.vertex_count();
-    let lap = laplacian::combinatorial_laplacian(graph);
-    let ones = vec![1.0 / (n as f64).sqrt(); n];
-    let mut v: Vec<f64> = (0..n).map(|i| (i as f64) - (n as f64 - 1.0) / 2.0).collect();
-    crate::normalize(&mut v);
-    let dot_ones = crate::dot(&v, &ones);
-    for (i, vi) in v.iter_mut().enumerate() {
-        *vi -= dot_ones * ones[i];
-    }
-    crate::normalize(&mut v);
-
-    for _ in 0..max_iter {
-        let mut w = crate::mat_vec(&lap, &v);
-        let d = crate::dot(&w, &ones);
-        for i in 0..n {
-            w[i] -= d * ones[i];
-        }
-        let wn = crate::normalize(&mut w);
-        if wn < 1e-15 {
-            break;
-        }
-        let diff: f64 = v.iter().zip(w.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
-        v = w;
-        if diff < tol {
-            break;
-        }
-    }
-    v
+    // The same eigenvector the `fiedler` helper returns: the unit vector
+    // belonging to `λ₂`, the second-smallest Laplacian eigenvalue.
+    crate::fiedler::fiedler_vector_for(graph, max_iter, tol)
 }
 
 #[cfg(test)]
@@ -277,5 +256,51 @@ mod tests {
         g.add_edge(2, 3, 1.0);
         let phi = conductance(&g, &[0, 1]);
         assert!(phi > 0.0);
+    }
+
+    #[test]
+    fn test_cheeger_bounds_path4_use_lambda2() {
+        let mut g = Graph::new(4);
+        for i in 0..3 {
+            g.add_edge(i, i + 1, 1.0);
+        }
+        let (lower, upper) = cheeger_from_fiedler(&g, 500, 1e-12);
+        // λ₂(P4) = 2 - sqrt(2).
+        let lambda2 = 2.0 - 2.0_f64.sqrt();
+        assert!((lower - lambda2 / 2.0).abs() < 1e-9, "{}", lower);
+        assert!((upper - (2.0 * lambda2).sqrt()).abs() < 1e-9, "{}", upper);
+    }
+
+    #[test]
+    fn test_cheeger_bounds_disconnected_are_zero() {
+        let mut g = Graph::new(4);
+        g.add_edge(0, 1, 1.0);
+        g.add_edge(2, 3, 1.0);
+        let (lower, upper) = cheeger_from_fiedler(&g, 500, 1e-12);
+        assert_eq!(lower, 0.0);
+        assert_eq!(upper, 0.0);
+    }
+
+    #[test]
+    fn test_approximate_cheeger_path4_value() {
+        let mut g = Graph::new(4);
+        for i in 0..3 {
+            g.add_edge(i, i + 1, 1.0);
+        }
+        let result = approximate_cheeger(&g, 500, 1e-12);
+        // P4: the cut {0,1} | {2,3} leaves one boundary edge over a side of
+        // size 2, so the edge expansion is 1/2. The brute-force search over
+        // every nonempty proper subset returns the same value.
+        assert!(
+            (result.cheeger_constant - 0.5).abs() < 1e-9,
+            "{}",
+            result.cheeger_constant
+        );
+        assert!(
+            (result.cheeger_constant - exact_cheeger(&g)).abs() < 1e-9,
+            "sweep {} vs exact {}",
+            result.cheeger_constant,
+            exact_cheeger(&g)
+        );
     }
 }

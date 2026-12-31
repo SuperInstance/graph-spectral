@@ -3,7 +3,7 @@
 //! Provides spectral decomposition of the adjacency matrix including
 //! dominant eigenvalue and eigenvector computation.
 
-use crate::{Graph, dot, mat_vec, normalize};
+use crate::{dot, mat_vec, normalize, Graph};
 
 /// Result of spectral analysis of a graph's adjacency matrix.
 #[derive(Debug, Clone)]
@@ -162,7 +162,11 @@ mod tests {
         assert_eq!(result.eigenvalues.len(), 2);
         assert_eq!(result.eigenvectors.len(), 2);
         // Largest eigenvalue of P3 is sqrt(2)
-        assert!((result.eigenvalues[0] - std::f64::consts::SQRT_2).abs() < 0.5, "eigval = {}", result.eigenvalues[0]);
+        assert!(
+            (result.eigenvalues[0] - std::f64::consts::SQRT_2).abs() < 0.5,
+            "eigval = {}",
+            result.eigenvalues[0]
+        );
     }
 
     #[test]

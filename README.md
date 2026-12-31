@@ -1,10 +1,10 @@
 # graph-spectral
 
-Version: **0.1.0** (`Cargo.toml`). Edition 2021. License: MIT.
+Version: **0.1.1** (`Cargo.toml`). Edition 2021. License: MIT.
 
 Spectral graph helpers in Rust. `Cargo.toml` has an empty `[dependencies]` table, so the crate uses only `std`.
 
-The crate builds adjacency and Laplacian matrices and runs power iteration. Several helpers that are named for the Fiedler vector or algebraic connectivity apply power iteration to the Laplacian itself. That iteration moves toward a largest remaining eigenvalue, not toward the second-smallest eigenvalue `λ₂`. Those limits are spelled out below.
+The crate builds adjacency and Laplacian matrices, and computes graph spectra with a self-contained dense Jacobi eigensolver (`src/jacobi.rs`). The helpers named for the Fiedler vector or algebraic connectivity return the genuine second-smallest Laplacian eigenvalue `λ₂` and its eigenvector.
 
 ## Graph type
 
@@ -21,15 +21,16 @@ Laplacian construction, clustering, Cheeger helpers, and Fiedler helpers all rea
 
 ## Modules
 
-`src/lib.rs` declares five public modules:
+`src/lib.rs` declares five public modules and one private module:
 
 | Module | Contents |
 |---|---|
 | `spectrum` | Adjacency power iteration, top-k deflation, spectral radius, adjacency trace |
-| `laplacian` | Combinatorial, symmetric normalized, and random-walk Laplacians; a full-spectrum attempt; trace; quadratic form |
+| `laplacian` | Combinatorial, symmetric normalized, and random-walk Laplacians; the full Laplacian spectrum; trace; quadratic form |
 | `fiedler` | Named Fiedler / algebraic-connectivity helpers, connectivity flag, component count, spectral gap, sign partition |
 | `clustering` | Bisection, recursive k-way split, normalized cut, ratio cut, modularity |
 | `cheeger` | Edge expansion, conductance, Fiedler sweep, exact subset search for `n ≤ 20`, spectral Cheeger bounds |
+| `jacobi` (private) | Dense symmetric eigendecomposition used by `laplacian` |
 
 ## Laplacian matrices
 
@@ -63,65 +64,53 @@ Tests on adjacency eigenvalues:
 
 ## Laplacian eigenvalues
 
-`laplacian::laplacian_eigenvalues` builds the combinatorial Laplacian, then repeats `n` times:
+`laplacian::laplacian_eigenvalues` builds the combinatorial Laplacian, symmetrizes it, and runs a dense Jacobi eigendecomposition (`src/jacobi.rs`). The returned list is the `n` eigenvalues of `L = D - A` in non-decreasing order, together with their unit eigenvectors.
 
-1. Run the helper named `shifted_power_iteration`.
-2. Record the Rayleigh quotient.
-3. Deflate by subtracting `λ v vᵀ`.
+The Jacobi solver applies one plane rotation per off-diagonal entry per sweep. The rotation order is fixed and the eigenvector signs are normalized, so the same matrix always yields the same numbers. `max_iter` bounds the number of sweeps and is clamped to `8..=100`; `tol` is the convergence threshold on the off-diagonal Frobenius norm, measured relative to the largest magnitude in the matrix.
 
-The returned list is then sorted ascending.
+Eigenvalues whose magnitude is at most `max(tol, 1e-12) × scale`, where `scale` is the largest magnitude in the spectrum, are reported as exactly `0.0`. This removes round-off noise around the zero eigenvalues carried by disconnected components.
 
-The helper takes a `_shift` argument and ignores it. The body is unshifted power iteration: multiply by the current matrix, normalize, repeat. Comments in the source mention Gershgorin bounds, inverse iteration, and “eigenvalue closest to zero”. The executed loop does not shift, does not invert, and does not use Gershgorin bounds.
+Measured on 2026-12-30, the returned spectra match the closed forms for known graphs:
 
-Measured on 2026-12-30, `laplacian_eigenvalues` returns **all zeros** for every graph tried: the 3-, 4-, 5-, and 6-vertex paths and the triangle all give `[0, 0, …, 0]`. The reason is the start vector: `shifted_power_iteration` begins from `vec![1.0; n]`, the constant vector, which the Laplacian annihilates (`L·1 = 0`). The first iteration therefore produces a zero vector, the norm guard `wnorm < 1e-15` breaks out, and the recorded eigenvalue is `0.0`. Deflation then subtracts `0 · v vᵀ`, so the matrix is unchanged and every round repeats the same result. The final sort puts the collected zeros in order.
+| Graph | `laplacian_eigenvalues` | Closed form |
+|---|---|---|
+| P3 | `[0, 1, 3]` | `2 - 2cos(kπ/3)`, `k = 0, 1, 2` |
+| P4 | `[0, 0.5858, 2, 3.4142]` | `2 - 2cos(kπ/4)`, `k = 0..3` |
+| P5 | `[0, 0.3820, 1.3820, 2.6180, 3.6180]` | `2 - 2cos(kπ/5)`, `k = 0..4` |
+| P8 | `[0, 0.1522, 0.5858, 1.2346, 2, 2.7654, 3.4142, 3.8478]` | `2 - 2cos(kπ/8)`, `k = 0..7` |
+| K3 | `[0, 3, 3]` | `{0, n}` with `n` of multiplicity `n-1` |
+| C4 | `[0, 2, 2, 4]` | `2 - 2cos(2πk/4)`, `k = 0..3` |
 
-This is stronger than "approximate": the function does not return a spectrum at all on these graphs. The unit test on the 3-vertex path checks only that the list has length 3 and that the smallest absolute value is `< 0.5`. It does not check the path eigenvalues `0, 1, 3`.
+The path spectrum is pinned against `2 - 2cos(kπ/n)` for `n = 2..8`, the cycle spectrum against `2 - 2cos(2πk/n)` for `n = 3..10`, and the complete-graph spectrum against `{0, n}` for `n = 2..6`. Each comparison is over all `n` eigenvalues, not a spot check of `λ₂`.
 
-`fiedler::connected_component_count` counts how many of those returned values satisfy `|λ| < max(tol, 0.1)`, and returns at least 1. Because the list is all zeros, every entry qualifies: measured on the triangle it returns **3** where the true component count is **1**, and on an edgeless 2-vertex graph it returns **2**.
-
-`fiedler::spectral_gap` calls `laplacian_eigenvalues` and returns `eigs[1] - eigs[0]` when at least two values exist. The function comment says “difference between two largest eigenvalues of adjacency matrix”. The body uses the Laplacian list, not the adjacency spectrum. Measured on the 5-vertex path it returns **0**. The unit test only checks `gap >= 0`.
+A connected graph has one zero eigenvalue and `λ₂ > 0`; a disconnected graph has as many zero eigenvalues as it has connected components. Measured: the triangle returns 1 zero eigenvalue, the 5-vertex path returns 1, two disjoint edges return 2, and the edgeless 4-vertex graph returns 4.
 
 ## Fiedler vector and algebraic connectivity
 
-`fiedler::fiedler` builds the combinatorial Laplacian, starts from a vector orthogonal to the constant vector, then repeats:
+`fiedler::fiedler` eigendecomposes the combinatorial Laplacian and returns the eigenvector belonging to `λ₂`, the second-smallest eigenvalue, together with that eigenvalue as `algebraic_connectivity`. The returned vector is unit length.
 
-- `w = L v`
-- subtract the component of `w` along the constant vector
-- normalize
+For a disconnected graph `λ₂` is `0.0` and the returned vector is the second null vector of the Laplacian, which is orthogonal to the constant vector.
 
-The Rayleigh quotient `v · w` is stored as `algebraic_connectivity`, clamped below at 0. The last vector is stored as `fiedler_vector`.
+`algebraic_connectivity` returns that eigenvalue alone. `normalized_fiedler` returns that vector. `fiedler_partition` splits vertices by the sign of that vector. `is_connected` returns true when `algebraic_connectivity(..., 500, 1e-8) > 0.0`.
 
-Power iteration of `L` on the complement of the constants converges toward the **largest** remaining Laplacian eigenvalue, not toward `λ₂`. The Fiedler vector is an eigenvector of `λ₂`. The source comments describe the second-smallest eigenvalue. The loop multiplies by `L`.
+Measured on 2026-12-30, `algebraic_connectivity` agrees with the closed-form `λ₂` of the path graphs:
 
-Measured on 2026-12-30 against an exact Jacobi spectrum of the same matrices, on path graphs:
+| Graph | helper `algebraic_connectivity` | closed form `2 - 2cos(π/n)` |
+|---|---:|---:|
+| P3 | 1.000000 | 1.000000 |
+| P4 | 0.585786 | 0.585786 |
+| P5 | 0.381966 | 0.381966 |
+| P6 | 0.267949 | 0.267949 |
+| P7 | 0.198062 | 0.198062 |
+| P8 | 0.152241 | 0.152241 |
 
-| Graph | helper `algebraic_connectivity` | exact `λ₂` | exact `λ_max` |
-|---|---:|---:|---:|
-| P3 | 1.000 | 1.000 | 3.000 |
-| P4 | 3.414 | 0.586 | 3.414 |
-| P5 | 2.618 | 0.382 | 3.618 |
-| P6 | 3.732 | 0.268 | 3.732 |
-| P7 | 3.247 | 0.198 | 3.802 |
-| P8 | 3.848 | 0.152 | 3.848 |
+The Fiedler vector is orthogonal to the constant vector on the 5-cycle: the measured dot product with the constant vector is 2.220e-16. On the 6-cycle it satisfies `L v = λ₂ v` component-wise, with a measured maximum absolute residual of 3.109e-15 and `λ₂ = 1.000000000000000`. On the complete graph `K₄`, `λ₂ = 4`.
 
-The returned vector's Rayleigh quotient matches the returned scalar in every case, so the helper is self-consistent and simply computes the wrong eigenvalue. On P3 the start vector `[-1, 0, 1]` is already an eigenvector of eigenvalue 1, which is why that row happens to be right.
+`connected_component_count` counts the eigenvalues that are zero under the same numerical zero threshold the spectrum helper uses, and returns at least 1. Measured: the triangle returns 1, the 5-vertex path returns 1, two disjoint edges return 2, and the edgeless 4-vertex graph returns 4.
 
-The same multiply-by-`L` loop, without the Rayleigh-quotient update, is copied into:
+`spectral_gap` calls `laplacian_eigenvalues` and returns `eigs[1] - eigs[0]`, the difference between the two smallest Laplacian eigenvalues. For a connected graph `λ₁ = 0`, so the gap is the algebraic connectivity. Measured on the 5-vertex path: 0.381966.
 
-- `clustering::compute_fiedler_vector` (comment says “inverse iteration with deflation”)
-- `cheeger::compute_fiedler_for_cheeger`
-
-`algebraic_connectivity` returns the Fiedler helper’s stored value. `normalized_fiedler` returns that helper’s vector. `fiedler_partition` splits vertices by the sign of that vector. `is_connected` returns true when `algebraic_connectivity(..., 500, 1e-8) > 1e-6`.
-
-Why some Fiedler tests can still pass:
-
-- On the 3-vertex path, the start vector `[-1, 0, 1]` is already an eigenvector of eigenvalue 1, so the iteration can stay there. The test accepts algebraic connectivity within `0.2` of 1. The path Laplacian eigenvalues are `0, 1, 3`. If the iteration left that start vector, it would move toward 3.
-- On `K₄`, every non-constant eigenvalue is 4, so `ac > 2.0` does not distinguish `λ₂` from `λ_max`.
-- The disconnected test uses an edgeless 4-vertex graph, whose Laplacian is zero, so the stored value is 0.
-- The partition test only checks that both sides are nonempty and that the sizes sum to 4.
-- The normalized-Fiedler test only checks Euclidean norm 1.
-
-`is_connected` on a connected path can return true because the stored value is positive, even when that value is a large Laplacian eigenvalue rather than `λ₂`.
+`clustering::compute_fiedler_vector` and `cheeger::compute_fiedler_for_cheeger` both call the same `fiedler` helper, so the clustering and Cheeger sweeps see the same `λ₂` eigenvector.
 
 ## Clustering
 
@@ -131,8 +120,6 @@ Implemented functions:
 - `spectral_k_clustering`: recursive bisection of the current largest cluster
 - `normalized_cut`, `ratio_cut`, `modularity`
 
-`src/clustering.rs` contains **0 of 34** `#[test]` functions.
-
 Recursive k-way clustering rebuilds an undirected subgraph by calling `add_edge` once for every neighbor that remains in the cluster. On an undirected graph, `add_edge` already inserts the reverse pair, so each undirected subgraph edge is stored twice. Degrees and the subgraph Laplacian then see doubled weights.
 
 `normalized_cut` and `ratio_cut` count each undirected cut edge once and ignore the stored weight (`cut += 1`). Volume in `normalized_cut` uses `degree`, which does sum weights. `modularity` adds `1.0` for each neighbor in the same cluster and ignores the stored weight.
@@ -141,11 +128,11 @@ Bisection of an empty graph returns 0 clusters. `k == 0` also returns an empty a
 
 ## Cheeger helpers
 
-`edge_expansion(S)` returns `|∂S| / min(|S|, |V\S|)`. The boundary count increments once per stored neighbor outside `S`. Empty `S` or `S = V` returns 0. Tests check expansion 1 for an endpoint of the 3-vertex path and expansion 2 for the middle vertex.
+`edge_expansion(S)` returns `|∂S| / min(|S|, |VS|)`. The boundary count increments once per stored neighbor outside `S`. Empty `S` or `S = V` returns 0. Tests check expansion 1 for an endpoint of the 3-vertex path and expansion 2 for the middle vertex.
 
-`conductance(S)` returns unweighted `|∂S| / min(vol(S), vol(V\S))`, with volume equal to the sum of degrees.
+`conductance(S)` returns unweighted `|∂S| / min(vol(S), vol(VS))`, with volume equal to the sum of degrees.
 
-`approximate_cheeger` sorts vertices by `compute_fiedler_for_cheeger`, tries every prefix cut, and keeps the prefix of smallest edge expansion. The path-graph test checks only that the returned expansion is positive and that both sides of the partition are nonempty.
+`approximate_cheeger` sorts vertices by the Fiedler vector value and tries every prefix cut, and keeps the prefix of smallest edge expansion. Measured: on the 3-vertex path it returns 1, matching `exact_cheeger`; on the 4-vertex path it returns 0.5, matching `exact_cheeger`.
 
 `exact_cheeger` enumerates nonempty proper subsets when `1 < n ≤ 20` and returns the minimum edge expansion. For `n ≤ 1` or `n > 20` it returns `0.0`. Tests check expansion 1 on the 3-vertex path and expansion 2 on the triangle.
 
@@ -155,7 +142,7 @@ Bisection of an empty graph returns 0 clusters. `k == 0` also returns an empty a
 (λ₂ / 2, sqrt(2 λ₂))
 ```
 
-The source comment writes `λ₂/2 ≤ h(G) ≤ √(2λ₂)`. That pair of inequalities is the usual statement for the **normalized** Laplacian. The eigenvalues used here come from the **combinatorial** Laplacian. And because that list is all zeros, `eigs[1]` is `0.0`: measured on the 5-vertex path and on the triangle the helper returns `(0.0, 0.0)`. The bound test only checks `lower ≥ 0` and `upper ≥ lower`, so `(0.0, 0.0)` passes.
+The source comment writes `λ₂/2 ≤ h(G) ≤ √(2λ₂)`. That pair of inequalities is the usual statement for the **normalized** Laplacian. The eigenvalues used here come from the **combinatorial** Laplacian, so the bounds are not the standard Cheeger inequalities for the quantity `h(G)` this crate defines. Measured on the 4-vertex path the helper returns `(0.2929, 1.0824)`; on the 5-vertex path, `(0.1910, 0.8740)`.
 
 ## Usage
 
@@ -185,50 +172,53 @@ println!("Dominant adjacency eigenvalue: {eigval}");
 
 ## Limits
 
-- Named Fiedler helpers power-iterate `L` after removing the constant component. That targets a largest remaining Laplacian eigenvalue, not `λ₂`.
-- Clustering and Cheeger sweeps use the same multiply-by-`L` iteration.
-- `laplacian_eigenvalues` returns all zeros on the paths and triangle measured. Its start vector is the constant vector, which the Laplacian annihilates, so every round breaks out immediately with eigenvalue 0. The `_shift` argument is unused. The 3-vertex path test does not check eigenvalues 1 and 3.
-- `connected_component_count` therefore over-counts: 3 on the triangle, where the true count is 1. `spectral_gap` returns 0.
-- `cheeger_from_fiedler` applies normalized-Laplacian Cheeger formulas to combinatorial eigenvalues from `laplacian_eigenvalues`.
+- `laplacian_eigenvalues` is a dense O(n³) eigensolver with O(n²) memory. It is suited to small and medium graphs, not to large ones.
+- `max_iter` is a sweep budget, clamped to `8..=100` sweeps. It is not an iteration count in the power-iteration sense.
+- Eigenvalues within `max(tol, 1e-12) × scale` of zero are reported as exactly `0.0`. `is_connected` calls the spectrum with `tol = 1e-8`, so a connected graph whose `λ₂` falls below that threshold relative to `scale` is reported as disconnected.
+- For a directed graph the combinatorial Laplacian is not symmetric and can have complex eigenvalues, so the helper eigendecomposes the symmetrized matrix `(L + L^T) / 2`. That symmetrized matrix is not the Laplacian of the symmetrized graph and need not be positive semidefinite; measured on the directed 3-vertex path it returns `[-0.2406, 0.6556, 1.5850]`.
+- `cheeger_from_fiedler` applies normalized-Laplacian Cheeger formulas to combinatorial eigenvalues, as described above.
 - `exact_cheeger` returns `0.0` for `n > 20`.
-- Clustering has no unit tests. Recursive subgraph construction double-inserts undirected edges.
 - Cut, ratio-cut, modularity, expansion, and conductance treat edges as unweighted in the cut count.
-- Directed graphs are accepted by `Graph` and are not rejected by the spectral helpers.
+- Recursive k-way clustering double-inserts undirected edges in the rebuilt subgraph.
 - Isolated vertices: `L_sym` still writes 1 on the diagonal; `L_rw` writes an identity row.
 
 ## Install
 
 ```toml
 [dependencies]
-graph-spectral = "0.1.0"
+graph-spectral = "0.1.1"
 ```
 
 `Cargo.toml` lists an empty `[dependencies]` table.
 
 ## Tests
 
-The crate source contains **34** `#[test]` functions:
+The crate source contains **67** `#[test]` functions:
 
 | File | `#[test]` count |
 |---|---:|
-| `src/spectrum.rs` | 10 of 34 |
-| `src/laplacian.rs` | 8 of 34 |
-| `src/fiedler.rs` | 8 of 34 |
-| `src/cheeger.rs` | 8 of 34 |
-| `src/clustering.rs` | 0 of 34 |
-| `src/lib.rs` | 0 of 34 |
+| `src/fiedler.rs` | 21 of 67 |
+| `src/laplacian.rs` | 15 of 67 |
+| `src/cheeger.rs` | 11 of 67 |
+| `src/spectrum.rs` | 10 of 67 |
+| `src/clustering.rs` | 5 of 67 |
+| `src/jacobi.rs` | 5 of 67 |
+| `src/lib.rs` | 0 of 67 |
 
 There is no `tests/` directory. The table counts `#[test]` functions in the source.
 
 ## Proving ground
 
-Measured on the ProArt proving ground, 2026-12-27:
+Measured on the ProArt proving ground, 2026-12-30, on the 0.1.1 tree:
 
-- cargo test on ProArt (CARGO_BUILD_JOBS=2): 34 passed, 0 failed.
-- cargo clippy --all-targets: rc=0, 3 warning lines.
-- no example/bench in repo; test counts above are the measured record.
+- cargo test (stable): 67 passed, 0 failed; 0 doc-tests.
+- cargo clippy --all-targets -- -D warnings: clean, 0 warnings, on stable 1.99.1 and on 1.101.0.
+- cargo fmt --all -- --check: clean.
+- cargo +1.70.0 test: 67 passed, 0 failed (Cargo.lock moved aside for the run and restored byte-identical, md5 `fb84fca4fa65c57febac0cf8ab7be5ed`).
+- The packaged `graph-spectral-0.1.1.crate` tarball builds and its tests give 67 passed, 0 failed.
+- no example/bench in repo; the test counts above are the measured record.
 
-Re-run on 2026-12-30 while reviewing this README: cargo test gave 34 passed, 0 failed, and 0 doc-tests. The path-graph `algebraic_connectivity` and `laplacian_eigenvalues` numbers in this README were measured against an exact Jacobi eigensolver, not copied from a previous document.
+Re-run on 2026-12-30 while finishing this fix: the two failures reported by the earlier worker were in its own newly added tests, not in the implementation. The eigenpair-residual test compared every row of the matrix against the first eigenvector component instead of the matching component, and the Cheeger path test expected 1.0 where the brute-force search over all 14 nonempty proper subsets of the 4-vertex path gives 0.5. Both tests were corrected against independently computed ground truth, and the Cheeger test now also asserts that the Fiedler sweep agrees with the brute-force `exact_cheeger` value. The Laplacian spectra in this README were measured against the 0.1.1 implementation, not copied from a previous document.
 
 ## License
 

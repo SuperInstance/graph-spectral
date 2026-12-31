@@ -1,6 +1,6 @@
 [package]
 name = "graph-spectral"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Spectral graph theory: eigenvalues, Laplacian, spectral clustering, Cheeger constant, Fiedler vector, graph partitioning"
 license = "MIT"
@@ -8,7 +8,6 @@ repository = "https://github.com/SuperInstance/graph-spectral"
 keywords = ["graph", "spectral", "laplacian", "clustering", "algorithms"]
 categories = ["algorithms", "mathematics", "science"]
 
-homepage = "https://github.com/SuperInstance/graph-spectral"
 documentation = "https://docs.rs/graph-spectral"
 readme = "README.md"
 [dependencies]
