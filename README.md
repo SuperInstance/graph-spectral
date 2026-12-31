@@ -214,7 +214,7 @@ Measured on the ProArt proving ground, 2026-12-30, on the 0.1.1 tree:
 - cargo test (stable): 67 passed, 0 failed; 0 doc-tests.
 - cargo clippy --all-targets -- -D warnings: clean, 0 warnings, on stable 1.99.1 and on 1.101.0.
 - cargo fmt --all -- --check: clean.
-- cargo +1.70.0 test: 67 passed, 0 failed (Cargo.lock moved aside for the run and restored byte-identical, md5 `fb84fca4fa65c57febac0cf8ab7be5ed`).
+- cargo +1.70.0 test: 67 passed, 0 failed (Cargo.lock moved aside for the run and restored byte-identical, md5 `f8628b1c7f33103277aa64e1a6cc2b91`).
 - The packaged `graph-spectral-0.1.1.crate` tarball builds and its tests give 67 passed, 0 failed.
 - no example/bench in repo; the test counts above are the measured record.
 
